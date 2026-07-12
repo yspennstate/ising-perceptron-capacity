@@ -78,6 +78,22 @@ def sq_any(x):
     return sq_nonneg(abs(x))
 
 
+def sqrt_nonneg(x):
+    """Enclose sqrt(x) when the mathematical interval x is nonnegative.
+
+    Outward rounding can make a ball touching zero have a tiny negative
+    lower endpoint; calling ``arb.sqrt`` on that representation returns NaN.
+    Clamp only that lower endpoint before taking endpoint roots, preserving a
+    sound enclosure while keeping the zero endpoint usable.
+    """
+    lo, hi = endpoints(x)
+    if hi < 0:
+        return arb(0, arb('inf'))
+    if lo < 0:
+        lo = arb(0)
+    return lo.sqrt().union(hi.sqrt())
+
+
 def min_one(x):
     """Enclosure of min(x, 1)."""
     lo, hi = endpoints(x)

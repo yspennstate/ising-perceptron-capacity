@@ -24,6 +24,7 @@ from multiprocessing import Pool
 
 import huang_np as nr
 import huang_sweep as sw
+import block3bc_exact as exact
 from huang_region1 import (A1S, A2S, W_ANG, WEDGE_HALF, CONE_MID,
                            T_LONG, T_MID, T_CORE, omega_of)
 
@@ -34,6 +35,8 @@ from huang_region1 import (A1S, A2S, W_ANG, WEDGE_HALF, CONE_MID,
 EXCL_OLD = (0.95 - 0.004, 1.30 + 0.004, 0.45 - 0.004, 0.66 + 0.004)
 MIN_SIDE = 1e-3
 SAFE = 5e-7      # includes the star-origin uncertainty (true a* vs decimals)
+HERE = os.path.dirname(os.path.abspath(__file__))
+RESULTS_DIR = os.path.join(HERE, 'results')
 
 
 def T_eff(theta):
@@ -60,15 +63,23 @@ def T_eff(theta):
 
 
 def T_min_over(th_lo, th_hi):
-    """Min of T_eff over [th_lo, th_hi] (piecewise constant; dense sampling
-    plus the shrunken zone edges make boundary handling conservative)."""
-    tmin = None
-    n = 128
-    for k in range(n + 1):
-        th = th_lo + (th_hi - th_lo) * k / n
-        t = T_eff(th)
-        tmin = t if tmin is None else min(tmin, t)
-    return tmin
+    """Certified minimum of T_eff over an angular interval.
+
+    Sampling a piecewise-constant function can miss a tiny sliver across a
+    zone boundary.  The distance to the two weak-direction axes is triangular;
+    its maximum is attained at an endpoint or at an axis-perpendicular peak.
+    """
+    vals = [omega_of(th_lo), omega_of(th_hi)]
+    for k in range(-4, 5):
+        peak = W_ANG + math.pi / 2 + k * math.pi
+        if th_lo <= peak <= th_hi:
+            vals.append(math.pi / 2)
+    om_max = max(vals)
+    if om_max <= WEDGE_HALF - 0.012 - SAFE:
+        return T_LONG
+    if om_max <= CONE_MID - 0.030 - SAFE:
+        return T_MID
+    return T_CORE
 
 
 def in_star(a1lo, a1hi, a2lo, a2hi):
@@ -128,9 +139,10 @@ def cert_cell(job, depth=0):
 def worker(job):
     from core import set_prec
     set_prec(50)
-    t0 = time.time()
+    t0 = time.time_ns()
     ok, nc, worst = cert_cell(job)
-    return (job, ok, nc, worst, time.time() - t0)
+    return (job, ok, nc, worst,
+            (time.time_ns() - t0) // 1_000_000)
 
 
 def _init():
@@ -138,8 +150,7 @@ def _init():
     set_prec(50)
 
 
-def main():
-    nw = int(sys.argv[1]) if len(sys.argv) > 1 else max(1, os.cpu_count() - 2)
+def build_jobs():
     a1lo, a1hi, a2lo, a2hi = EXCL_OLD
     n1, n2 = 20, 12
     jobs = []
@@ -149,17 +160,44 @@ def main():
                          a1lo + (a1hi - a1lo) * (i + 1) / n1,
                          a2lo + (a2hi - a2lo) * j / n2,
                          a2lo + (a2hi - a2lo) * (j + 1) / n2))
+    return jobs, n1, n2
+
+
+def proof_source_paths():
+    import core
+    import huanggrid as hg
+    import huang_hessian as hh
+    import huang_region1 as r1
+    return {'huang_sweep2.py': __file__, 'huang_sweep.py': sw.__file__,
+            'huang_region1.py': r1.__file__,
+            'block3bc_exact.py': exact.__file__, 'core.py': core.__file__,
+            'huanggrid.py': hg.__file__, 'huang_hessian.py': hh.__file__,
+            'huang_np.py': nr.__file__}
+
+
+def main():
+    nw = int(sys.argv[1]) if len(sys.argv) > 1 else max(1, os.cpu_count() - 2)
+    jobs, n1, n2 = build_jobs()
     print(f"{len(jobs)} top cells over EXCL_OLD, {nw} workers, "
           f"MIN_SIDE={MIN_SIDE}", flush=True)
-    os.makedirs('results', exist_ok=True)
+    os.makedirs(RESULTS_DIR, exist_ok=True)
     t0 = time.time()
     fails = 0
     total = 0
+    records = []
+    schedule = [[repr(x) for x in job] for job in jobs]
+    job_index = {job: i for i, job in enumerate(jobs)}
     with Pool(nw, initializer=_init) as pool, \
-            open('results/huang_sweep2.log', 'w') as log:
+            open(os.path.join(RESULTS_DIR, 'huang_sweep2.log'), 'w',
+                 encoding='utf-8', newline='\n') as log:
         for k, res in enumerate(pool.imap_unordered(worker, jobs)):
-            job, ok, nc, worst, dt = res
+            job, ok, nc, worst, dt_ms = res
             total += nc
+            records.append(dict(index=job_index[job],
+                                cell=[repr(x) for x in job],
+                                ok=bool(ok), leaves=int(nc),
+                                worst=None if worst is None else repr(worst),
+                                runtime_milliseconds=int(dt_ms)))
             if not ok:
                 fails += 1
                 line = f"FAIL {job} worst={worst}"
@@ -170,6 +208,22 @@ def main():
                 print(f"  {k+1}/{len(jobs)} top cells, {total} leaves, "
                       f"{fails} fails, {time.time()-t0:.0f}s", flush=True)
         log.write(f"total_leaves={total} fails={fails}\n")
+    records.sort(key=lambda row: row['index'])
+    sources = exact.source_hashes(proof_source_paths())
+    payload = {
+        'schema_version': 1, 'kind': 'huang_sweep2_manifest',
+        'source_sha256': sources, 'runtime': exact.runtime_record(50, nw),
+        'policy': {'n1': n1, 'n2': n2,
+                   'EXCL_OLD': [repr(x) for x in EXCL_OLD],
+                   'MIN_SIDE': repr(MIN_SIDE), 'SAFE': repr(SAFE)},
+        'schedule': schedule,
+        'schedule_sha256': exact.payload_sha256(schedule, omit=()),
+        'records': records, 'total_leaves': total, 'failures': fails,
+    }
+    payload['artifact_sha256'] = exact.payload_sha256(
+        payload, omit=('artifact_sha256',))
+    exact.write_json_atomic(
+        os.path.join(RESULTS_DIR, 'huang_sweep2.json'), payload)
     print(f"DONE: {total} leaves, {fails} fails, {time.time()-t0:.0f}s",
           flush=True)
     if fails:

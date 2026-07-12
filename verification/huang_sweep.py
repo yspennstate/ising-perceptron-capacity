@@ -33,6 +33,7 @@ from multiprocessing import Pool
 
 # rectangle and exclusion (floats; the rigorous code re-derives balls)
 import huang_np as nr
+import block3bc_exact as exact
 
 # achievable body has |a1| <= E|X| ~ 1.297, |a2| <= E|M| ~ 0.697; pad slightly
 A1MAX = 1.31
@@ -44,6 +45,23 @@ EXCL = (0.95, 1.30, 0.45, 0.66)  # a1lo, a1hi, a2lo, a2hi
 
 MIN_SIDE = 0.002
 MAX_DEPTH = 7
+HERE = os.path.dirname(os.path.abspath(__file__))
+RESULTS_DIR = os.path.join(HERE, 'results')
+
+
+def exact_mid_radius(lo, hi):
+    """Return an Arb center/radius whose interval contains [lo, hi].
+
+    ``lo`` and ``hi`` are the decimal spellings used for the certified cell.
+    Re-deriving both center and radius from those same exact rationals avoids
+    pairing a rounded center with an uninflated float radius, which can miss a
+    declared edge by a few ulps.
+    """
+    from core import dec
+
+    blo = dec(str(lo))
+    bhi = dec(str(hi))
+    return (blo + bhi) / 2, (bhi - blo) / 2
 
 
 def in_excl(a1lo, a1hi, a2lo, a2hi):
@@ -69,8 +87,6 @@ def eval_cell(a1lo, a1hi, a2lo, a2hi):
     import huanggrid as hg
     c1 = (a1lo + a1hi) / 2
     c2 = (a2lo + a2hi) / 2
-    r1 = (a1hi - a1lo) / 2
-    r2 = (a2hi - a2lo) / 2
     lam = nr.dual_of(c1, c2)
     if lam is None:
         # cell near/over the achievable boundary, or in the strongly
@@ -91,10 +107,11 @@ def eval_cell(a1lo, a1hi, a2lo, a2hi):
     s_star = nr.G(c1, c2)[0]
     if s_star != s_star:            # nan
         s_star = 0.0
-    cc1 = dec(str(round(c1, 8)))
-    cc2 = dec(str(round(c2, 8)))
-    rr1 = dec(str(r1))
-    rr2 = dec(str(r2))
+    # These must be derived from the certified endpoints together.  The old
+    # round(c, 8) + raw-float-radius pairing missed one first-cell edge by
+    # 3.33e-9, making the mean-value enclosure formally incomplete.
+    cc1, rr1 = exact_mid_radius(a1lo, a1hi)
+    cc2, rr2 = exact_mid_radius(a2lo, a2hi)
     s = dec(str(round(float(s_star), 6)))
     T = hg.T_meanvalue(cc1, cc2, rr1, rr2, s)
     if T is None:
@@ -176,8 +193,6 @@ def eval_cell_mv(a1lo, a1hi, a2lo, a2hi):
     import huang_hessian as hh
     c1 = (a1lo + a1hi) / 2
     c2 = (a2lo + a2hi) / 2
-    r1 = (a1hi - a1lo) / 2
-    r2 = (a2hi - a2lo) / 2
     lam = nr.dual_of(c1, c2)
     if lam is None:
         return None
@@ -187,8 +202,8 @@ def eval_cell_mv(a1lo, a1hi, a2lo, a2hi):
     b1 = dec(str(round(lam[0], 8)))
     b2 = dec(str(round(lam[1], 8)))
     s = dec(str(round(float(s_star), 8)))
-    cc1 = dec(str(round(c1, 10)))
-    cc2 = dec(str(round(c2, 10)))
+    cc1, rr1 = exact_mid_radius(a1lo, a1hi)
+    cc2, rr2 = exact_mid_radius(a2lo, a2hi)
     # thin center value
     Tc = hg.T_of(cc1, cc2, s)
     if Tc is None:
@@ -206,15 +221,12 @@ def eval_cell_mv(a1lo, a1hi, a2lo, a2hi):
     g2 = -b2 + ALPHA * Td['dT2']
 
     def absup(x):
-        lo, hi = endpoints(x)
-        return max(abs(float(lo)), abs(float(hi)))
+        # The upper endpoint of |x| is already an outward-rounded Arb bound;
+        # do not serialize through float/round here.
+        _, hi = endpoints(abs(x))
+        return hi
 
-    # radii inflated by 1e-9: the decimal-rounded center differs from the
-    # true cell center by up to ~1e-10, so max |a - c_dec| <= r + 1e-9
-    slack = (dec(str(round(absup(g1) * 1.0000001, 10)))
-             * (dec(str(r1)) + dec('0.000000001'))
-             + dec(str(round(absup(g2) * 1.0000001, 10)))
-             * (dec(str(r2)) + dec('0.000000001')))
+    slack = absup(g1) * rr1 + absup(g2) * rr2
     return center + slack
 
 
@@ -264,15 +276,14 @@ def cert_cell(job, depth=0):
 def worker(job):
     from core import set_prec
     set_prec(50)
-    t0 = time.time()
+    t0 = time.time_ns()
     ok, nc, worst = cert_cell(job)
-    return (job, ok, nc, worst, time.time() - t0)
+    return (job, ok, nc, worst,
+            (time.time_ns() - t0) // 1_000_000)
 
 
-def main():
-    nw = int(sys.argv[1]) if len(sys.argv) > 1 else max(1, os.cpu_count() - 2)
-    coarse = int(sys.argv[2]) if len(sys.argv) > 2 else 48
-    # coarse top-level grid of jobs
+def build_jobs(coarse=48):
+    """Deterministic declared top-cell schedule."""
     jobs = []
     da1 = 2 * A1MAX / coarse
     na2 = max(1, int(2 * A2MAX / da1))
@@ -281,17 +292,43 @@ def main():
         for j in range(na2):
             jobs.append((-A1MAX + da1 * i, -A1MAX + da1 * (i + 1),
                          -A2MAX + da2 * j, -A2MAX + da2 * (j + 1)))
+    return jobs, da1, da2
+
+
+def proof_source_paths():
+    import core
+    import huanggrid as hg
+    import huang_hessian as hh
+    return {'huang_sweep.py': __file__,
+            'block3bc_exact.py': exact.__file__, 'core.py': core.__file__,
+            'huanggrid.py': hg.__file__, 'huang_hessian.py': hh.__file__,
+            'huang_np.py': nr.__file__}
+
+
+def main():
+    nw = int(sys.argv[1]) if len(sys.argv) > 1 else max(1, os.cpu_count() - 2)
+    coarse = int(sys.argv[2]) if len(sys.argv) > 2 else 48
+    jobs, da1, da2 = build_jobs(coarse)
     print(f"{len(jobs)} top cells, {nw} workers, "
           f"cell {da1:.3f}x{da2:.3f}", flush=True)
-    os.makedirs('results', exist_ok=True)
+    os.makedirs(RESULTS_DIR, exist_ok=True)
     t0 = time.time()
     fails = 0
     total_cells = 0
+    records = []
+    schedule = [[repr(x) for x in job] for job in jobs]
+    job_index = {job: i for i, job in enumerate(jobs)}
     with Pool(nw, initializer=_init) as pool, \
-            open('results/huang_sweep.log', 'w') as log:
+            open(os.path.join(RESULTS_DIR, 'huang_sweep.log'), 'w',
+                 encoding='utf-8', newline='\n') as log:
         for k, res in enumerate(pool.imap_unordered(worker, jobs)):
-            job, ok, nc, worst, dt = res
+            job, ok, nc, worst, dt_ms = res
             total_cells += nc
+            records.append(dict(index=job_index[job],
+                                cell=[repr(x) for x in job],
+                                ok=bool(ok), leaves=int(nc),
+                                worst=None if worst is None else repr(worst),
+                                runtime_milliseconds=int(dt_ms)))
             if not ok:
                 fails += 1
                 line = f"FAIL {job} worst={worst}"
@@ -301,6 +338,23 @@ def main():
                 print(f"  {k+1}/{len(jobs)} top cells, {total_cells} leaves, "
                       f"{fails} fails, {time.time()-t0:.0f}s", flush=True)
         log.write(f"total_leaves={total_cells} fails={fails}\n")
+    records.sort(key=lambda row: row['index'])
+    sources = exact.source_hashes(proof_source_paths())
+    payload = {
+        'schema_version': 1, 'kind': 'huang_sweep_manifest',
+        'source_sha256': sources, 'runtime': exact.runtime_record(50, nw),
+        'policy': {'coarse': coarse, 'A1MAX': repr(A1MAX),
+                   'A2MAX': repr(A2MAX), 'MIN_SIDE': repr(MIN_SIDE),
+                   'MAX_DEPTH': MAX_DEPTH},
+        'schedule': schedule,
+        'schedule_sha256': exact.payload_sha256(schedule, omit=()),
+        'records': records, 'total_leaves': total_cells,
+        'failures': fails,
+    }
+    payload['artifact_sha256'] = exact.payload_sha256(
+        payload, omit=('artifact_sha256',))
+    exact.write_json_atomic(
+        os.path.join(RESULTS_DIR, 'huang_sweep.json'), payload)
     print(f"DONE: {len(jobs)} top cells -> {total_cells} leaves, "
           f"{fails} fails, {time.time()-t0:.0f}s", flush=True)
     if fails:

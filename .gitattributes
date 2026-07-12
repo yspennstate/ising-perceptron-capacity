@@ -1,0 +1,6 @@
+*.py -text
+*.json -text
+*.log -text
+*.pdf binary
+*.tex text eol=lf
+*.md text eol=lf

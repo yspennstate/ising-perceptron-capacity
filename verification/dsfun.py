@@ -24,11 +24,36 @@ from flint import arb, acb
 from core import (rat, dec, hull, iv, phi, Psi, logPsi, mills, endpoints,
                   c_phi, c_Psi, c_logPsi, c_mills,
                   integrate, gauss_tail_mass, z1_tail, z2_tail,
+                  sqrt_nonneg, sq_nonneg, sq_any, pos_part,
                   ALPHA, ALPHA_LB, ALPHA_UB, Q, PSI, GAMMA,
                   Q_LB, Q_UB, PSI_LB, PSI_UB, GAMMA_LB, GAMMA_UB,
                   gamma_of, ent2_tanh)
 
 LOG4 = arb(4).log()
+
+
+def _c_lambda_upper(lam):
+    """Upper bound for c_lambda=sqrt((1-lambda)/(1+lambda)).
+
+    c_lambda is at most one on the positive branch.  Using |lambda| there
+    would needlessly inflate the tail bounds and can erase the small PG
+    margins; only the negative part contributes c_lambda>1.
+    """
+    lo, hi = endpoints(arb(lam))
+    if lo >= 0:
+        return arb(1)
+    al = -lo
+    if hi > al:
+        al = hi
+    if not (1 - al > 0):
+        return arb(0, arb('inf'))
+    return ((1 + al) / (1 - al)).sqrt()
+
+
+def _mills_range(x):
+    """Tight real-ball range of the increasing inverse Mills ratio."""
+    lo, hi = endpoints(arb(x))
+    return mills(lo).union(mills(hi))
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +98,7 @@ def D_of(m, A):
     m2 = sq_any(m)
     A2 = sq_nonneg(A)
     delta2 = pos_part(A2 * (1 - m2) + m2)
-    Delta = delta2.sqrt()
+    Delta = sqrt_nonneg(delta2)
     return (1 - m2) * (1 - 2 / (Delta + 1))
 
 
@@ -135,6 +160,9 @@ def c_Gamma_HD(m, D, an):
 
 def ell_range(A, n=N_ELL):
     """Enclosure of ell(A) for a ball A, parameters at full range."""
+    loA, hiA = endpoints(A)
+    if hiA == 0:
+        return ell_zero(n)
     s = PSI.sqrt()
     tail = gauss_tail_mass(ZCUT) / (1 - Q_UB)
     if A > _a_safe():
@@ -148,6 +176,24 @@ def ell_range(A, n=N_ELL):
 
         body = 2 * riemann_gauss(w, 0, ZCUT, n) / (1 - Q)
     return body + tail.union(-tail)
+
+
+def ell_zero(n=N_ELL):
+    """Exact A=0 limiting enclosure used by the final negative grid cell.
+
+    At A=0, Delta=|tanh(sqrt(psi) z)| and
+    D_H(0)=-(1-|tanh(sqrt(psi)z)|)^2.  Evaluating this limit directly avoids
+    the removable 0/0 dependency in the generic Delta formula and makes the
+    endpoint certificate explicit.  The omitted Gaussian tail is negative,
+    so it is added as [-tail,0].
+    """
+    s = PSI.sqrt()
+    def w(z):
+        m = (s * z).tanh()
+        return -sq_nonneg(1 - abs(m))
+    body = 2 * riemann_gauss(w, 0, ZCUT, n) / (1 - Q)
+    tail = gauss_tail_mass(ZCUT) / (1 - Q_UB)
+    return body + (-tail).union(arb(0))
 
 
 def H_star_lower():
@@ -186,7 +232,7 @@ def _dGamma_dz(m, A):
     from core import sq_any, sq_nonneg, pos_part
     m2 = sq_any(m)
     delta2 = pos_part(sq_nonneg(A) * (1 - m2) + m2)
-    Delta = delta2.sqrt()
+    Delta = sqrt_nonneg(delta2)
     if not (Delta > 0):
         return None
     dD_dm = -2 * m * (Delta - 1) / Delta
@@ -253,6 +299,108 @@ def frH_upper(A, n=N_GAM, H_lb=None):
 XCUT = arb(9)
 
 
+def _finite_shifted_gauss_moments(h, length):
+    """Return int_0^length y^k phi(h+y) dy for k = 0, 1, 2.
+
+    This is a real-ball, closed-form calculation.  In particular, it is not
+    passed to ``acb.integral``: the whole point of the helper is to evaluate
+    the large-logPsi part without asking the complex integrator to certify a
+    neighbourhood of the logarithmic branch point.
+    """
+    h = arb(h)
+    length = arb(length)
+    hp = h + length
+    ph, php = phi(h), phi(hp)
+    Psh, Pshp = Psi(h), Psi(hp)
+
+    # Raw moments in u over [h, h+length].
+    r0 = Psh - Pshp
+    r1 = ph - php
+    r2 = h * ph + Psh - hp * php - Pshp
+
+    # Shift u = h+y.  Natural interval evaluation is rigorous but can dip a
+    # hair below zero through dependency; the mathematical moments are >= 0.
+    m0 = pos_part(r0)
+    m1 = pos_part(r1 - h * r0)
+    m2 = pos_part(r2 - 2 * h * r1 + sq_any(h) * r0)
+    return m0, m1, m2
+
+
+def _ibase_mills_tail_cell(zlo, zhi, xlo, xhi, beta, t_at_xlo):
+    """Upper-bound one hard cell of the base I_s integral, in closed form.
+
+    On this cell ``t = g-S`` is certified positive at ``xlo`` and increases
+    with x.  If T is a lower bound for t(z,xlo), B a lower bound for beta,
+    and y=x-xlo, then t >= T+B*y.  For t>0, the elementary Mills bound gives
+
+      log Psi(t) <= -t^2/2 - log(t) - log(sqrt(2*pi))
+                 <= -(T+B*y)^2/2 - log(T) - log(sqrt(2*pi)).
+
+    The last expression is quadratic in y, so its x integral is exactly a
+    combination of the finite Gaussian moments above.  The remaining z
+    dependence is enclosed on the real interval and multiplied by the exact
+    Gaussian mass of the z cell (a rigorous weighted Riemann enclosure).
+    """
+    zlo, zhi = arb(zlo), arb(zhi)
+    xlo, xhi = arb(xlo), arb(xhi)
+    zcell = zlo.union(zhi)
+
+    T, _ = endpoints(t_at_xlo)
+    B, _ = endpoints(beta)
+    if not (T > 0 and B > 0):
+        return arb(0, arb('inf'))
+
+    log_sqrt_2pi = (2 * arb.pi()).log() / 2
+    p0 = -sq_nonneg(T) / 2 - T.log() - log_sqrt_2pi
+    p1 = -T * B
+    p2 = -sq_nonneg(B) / 2
+
+    h = GAMMA * zcell
+    m0, m1, m2 = _finite_shifted_gauss_moments(h + xlo, xhi - xlo)
+    xint = p0 * m0 + p1 * m1 + p2 * m2
+    z_mass = Psi(zlo) - Psi(zhi)
+    return z_mass * xint / Psi(h)
+
+
+def _iprime_hard_tail_cell(zlo, zhi, xlo, xhi, lam):
+    """Absolute bound for an in-box hard wedge of the I_s' integrand.
+
+    This uses the same inequalities as ``_iprime_tail`` but keeps the finite
+    cell and integrates its quadratic x polynomial by real Gaussian moments:
+    E(g-S) <= E(g) <= 1+|g| and
+    |dg/dlambda| <= (2*gamma*|z|+x)(1-lambda^2)^(-3/2).
+    """
+    zlo, zhi = arb(zlo), arb(zhi)
+    xlo, xhi = arb(xlo), arb(xhi)
+    zcell = zlo.union(zhi)
+
+    def upper(x):
+        return endpoints(x)[1]
+
+    cmax = _c_lambda_upper(lam)
+    a = upper(GAMMA_UB * cmax)
+    beta = upper(abs(arb(lam)) / (1 - arb(lam) * arb(lam)).sqrt())
+    b32 = upper((1 - arb(lam) * arb(lam)) ** arb(-1.5))
+    zmax = upper(abs(zcell))
+
+    # y=x-xlo.  Bound (1+|g|)|dg/dlambda| by
+    # (g0+g1*y)(d0+d1*y), all coefficients nonnegative.
+    g0 = 1 + a * zmax + beta * xlo
+    g1 = beta
+    d0 = b32 * (2 * GAMMA_UB * zmax + xlo)
+    d1 = b32
+    p0 = g0 * d0
+    p1 = g0 * d1 + g1 * d0
+    p2 = g1 * d1
+
+    h = GAMMA * zcell
+    m0, m1, m2 = _finite_shifted_gauss_moments(h + xlo, xhi - xlo)
+    cell = ((Psi(zlo) - Psi(zhi))
+            * (p0 * m0 + p1 * m1 + p2 * m2) / Psi(h))
+    ub = upper(cell)
+    return arb(0) if ub < 0 else ub
+
+
 def I_upper_box(lam, s_tilt, alpha=None, zlo=-6, zhi=6, xhi=None,
                 inner_tol_bits=22, outer_tol_bits=18):
     """Upper bound for I_{s}(lam): the (negative) double integral restricted
@@ -263,9 +411,11 @@ def I_upper_box(lam, s_tilt, alpha=None, zlo=-6, zhi=6, xhi=None,
     margin while avoiding the erfc phase-oscillation zone near |z| = 9
     that stalls complex ball evaluation.
 
-    Nested adaptive quadrature. The inner tolerance is deliberately loose
-    (its error is carried rigorously in the returned balls); both tolerances
-    are absolute and far below the grid margins.
+    For lambda >= 0 this uses the original nested adaptive quadrature.  For
+    lambda < 0, only the moderate-t part uses complex x quadrature; the hard
+    wedge is bounded by the real closed-form Mills calculation above, and
+    the outer z integral is a mean-value Gaussian-cell enclosure.  Every
+    numerical error remains in the returned ball.
     """
     if alpha is None:
         alpha = ALPHA
@@ -280,7 +430,7 @@ def I_upper_box(lam, s_tilt, alpha=None, zlo=-6, zhi=6, xhi=None,
     tol_in = arb(2) ** (-inner_tol_bits)
     tol_out = arb(2) ** (-outer_tol_bits)
 
-    def inner(z, an):
+    def inner_conditional(z, an, xmax):
         # fail fast on wide probe balls so the outer integrator bisects
         # cheaply instead of paying a doomed inner integration
         if z.real.rad() > 0.3 or z.imag.rad() > 0.3:
@@ -289,24 +439,170 @@ def I_upper_box(lam, s_tilt, alpha=None, zlo=-6, zhi=6, xhi=None,
         Psigz = c_Psi(gz)
         if not (Psigz.real > 0):
             return acb(arb(0, arb('inf')))
-        S = c_mills(gz) * s_norm
+        S = acb(0) if arb(s_tilt) == arb(0) else c_mills(gz) * s_norm
 
         def f(x, an2):
             g = g_pref * z - lam_c * x / root
             return c_logPsi(g - S, an2) * c_phi(gz + x)
 
-        val = acb.integral(f, acb(0), acb(xhi), abs_tol=tol_in,
+        val = acb.integral(f, acb(0), acb(xmax), abs_tol=tol_in,
                            depth_limit=300, eval_limit=300000)
-        return val * c_phi(z) / Psigz
+        return val / Psigz
+
+    def inner(z, an, xmax):
+        return inner_conditional(z, an, xmax) * c_phi(z)
+
+    def inner_conditional_dz(z, an, xmax):
+        """z derivative of the conditional moderate-x integral.
+
+        If H(z)=J(z)/Psi(gamma*z), differentiation under the integral gives
+
+          H' = int [-E(t)t_z + gamma(E(gamma*z)-(gamma*z+x))logPsi(t)]
+                   phi(gamma*z+x) dx / Psi(gamma*z),
+
+        with t_z=gamma*c-S'(z) and E'=E(E-u).  All arguments here remain in
+        the moderate region selected by the negative-branch plan.
+        """
+        if z.real.rad() > 0.3 or z.imag.rad() > 0.3:
+            return acb(arb(0, arb('inf')))
+        gz = acb(GAMMA) * z
+        Psigz = c_Psi(gz)
+        if not (Psigz.real > 0):
+            return acb(arb(0, arb('inf')))
+        Egz = c_mills(gz)
+        if arb(s_tilt) == arb(0):
+            S = acb(0)
+            Sz = acb(0)
+        else:
+            S = Egz * s_norm
+            Sz = acb(GAMMA) * Egz * (Egz - gz) * s_norm
+        tz = g_pref - Sz
+
+        def df(x, an2):
+            t = g_pref * z - lam_c * x / root - S
+            Psit = c_Psi(t)
+            if not (Psit.real > 0):
+                return acb(arb(0, arb('inf')))
+            Et = c_phi(t) / Psit
+            Lt = c_logPsi(t, an2)
+            if not Lt.is_finite():
+                return acb(arb(0, arb('inf')))
+            w = gz + x
+            return (-Et * tz + acb(GAMMA) * (Egz - w) * Lt) * c_phi(w)
+
+        val = acb.integral(df, acb(0), acb(xmax), abs_tol=tol_in,
+                           depth_limit=300, eval_limit=300000)
+        return val / Psigz
 
     res = acb(0)
-    cuts = [arb(zlo), arb(-3), arb(0), arb(3), arb(zhi)]
-    cuts = [c for c in cuts if (arb(zlo) <= c) and (c <= arb(zhi))]
-    for lo, hi in zip(cuts[:-1], cuts[1:]):
-        res += acb.integral(inner, acb(lo), acb(hi), abs_tol=tol_out,
-                            depth_limit=300, eval_limit=300000)
+    tail = arb(0)
+
+    # The original path is fast and tight for lambda >= 0.  Preserve it
+    # exactly, and also use it for a ball crossing zero (the negative-tail
+    # split relies on beta=-lambda/sqrt(1-lambda^2) being certainly positive).
+    if not (arb(lam) < 0):
+        cuts = [arb(zlo), arb(-3), arb(0), arb(3), arb(zhi)]
+        cuts = [c for c in cuts if (arb(zlo) <= c) and (c <= arb(zhi))]
+        for lo, hi in zip(cuts[:-1], cuts[1:]):
+            res += acb.integral(
+                lambda z, an: inner(z, an, xhi), acb(lo), acb(hi),
+                abs_tol=tol_out, depth_limit=300, eval_limit=300000)
+    else:
+        # On the negative branch g-S increases with x.  Use narrow real z
+        # slabs and half-unit x cutoffs.  The first cutoff where t>4 is
+        # certified sends the remainder to the closed-form Mills bound; the
+        # numerical piece therefore stays uniformly away from Psi(t)=0.
+        # Fine real tail cells are cheap (no adaptive quadrature) and prevent the
+        # interval evaluation of mills(gamma*z) and the normalized Gaussian
+        # moments from losing the z dependency.  At the proof precision the
+        # complete negative branch stays below the required 1e-3 radius.
+        nz = 2048
+        nx = 36
+        tail_trigger = arb(4)
+        rzlo, rzhi = arb(zlo), arb(zhi)
+        rxhi = arb(xhi)
+        dz = (rzhi - rzlo) / nz
+        c_real = ((1 - arb(lam)) / (1 + arb(lam))).sqrt()
+        beta = -arb(lam) / (1 - arb(lam) * arb(lam)).sqrt()
+        s_real = (arb(s_tilt)
+                  / (PSI.sqrt() * (1 - Q).sqrt()))
+
+        plan = []
+        for j in range(nz):
+            zl = rzlo + dz * j
+            zh = rzlo + dz * (j + 1)
+            zcell = zl.union(zh)
+            gz = GAMMA * zcell
+            if arb(s_tilt) == arb(0):
+                # Avoid the indeterminate interval product inf*0 in far
+                # positive cells; mathematically S is identically zero.
+                base = GAMMA * c_real * zcell
+            else:
+                base = GAMMA * c_real * zcell - _mills_range(gz) * s_real
+
+            kcut = nx
+            tcut = None
+            for k in range(nx + 1):
+                xcut = rxhi * k / nx
+                candidate = base + beta * xcut
+                if candidate > tail_trigger:
+                    kcut = k
+                    tcut = candidate
+                    break
+            plan.append((zl, zh, kcut, tcut))
+
+            if kcut < nx:
+                xcut = rxhi * kcut / nx
+                # Tail evaluation is cheap and its interval dependency is
+                # the dominant radius.  Split it once more without doubling
+                # the expensive moderate-body quadratures.
+                for r in range(2):
+                    sl = zl + (zh - zl) * r / 2
+                    sh = zl + (zh - zl) * (r + 1) / 2
+                    sz = sl.union(sh)
+                    sgz = GAMMA * sz
+                    if arb(s_tilt) == arb(0):
+                        sbase = GAMMA * c_real * sz
+                    else:
+                        sbase = (GAMMA * c_real * sz
+                                 - _mills_range(sgz) * s_real)
+                    st = sbase + beta * xcut
+                    assert st > tail_trigger
+                    tail += _ibase_mills_tail_cell(
+                        sl, sh, xcut, rxhi, beta, st)
+
+        # The outer complex integrator also spends heavily near z=0 because
+        # every inner enclosure is treated as an analytic-function error.
+        # Instead use a Gaussian-weighted mean-value enclosure on real z
+        # cells.  The derivative remainder makes its width second-order; the
+        # only remaining acb integrations are moderate x pieces.
+        real_body = arb(0)
+        for lo, hi, kcut, _ in plan:
+            if kcut == 0:
+                continue
+            xmax = rxhi * kcut / nx
+            mid = (lo + hi) / 2
+            zcell = lo.union(hi)
+            v = inner_conditional(acb(mid), True, xmax)
+            d = inner_conditional_dz(acb(zcell), True, xmax)
+            assert v.imag.contains(arb(0)) and d.imag.contains(arb(0))
+
+            mass = Psi(lo) - Psi(hi)
+            corr_signed = phi(lo) - phi(hi) - mid * mass
+            mass_lo = Psi(lo) - Psi(mid)
+            mass_hi = Psi(mid) - Psi(hi)
+            corr_abs = (mid * mass_lo - (phi(lo) - phi(mid))
+                        + (phi(mid) - phi(hi)) - mid * mass_hi)
+            dmid = arb(d.real.mid())
+            drad = arb(d.real.rad())
+            slack = drad * corr_abs
+            real_body += (v.real * mass + dmid * corr_signed
+                          + slack.union(-slack))
+
+        res = acb(real_body)
+
     assert res.imag.contains(arb(0))
-    return alpha * res.real
+    return alpha * (res.real + tail)
 
 
 def I_upper_near1(lam, zlo=-6, zhi=6, uhi=12,
@@ -434,7 +730,7 @@ def ell_prime(A, n=300):
         m = (s * z).tanh()
         m2 = sq_any(m)
         delta2 = pos_part(A2 * (1 - m2) + m2)
-        Delta = delta2.sqrt()
+        Delta = sqrt_nonneg(delta2)
         if not (Delta > 0):
             minA1 = min_one(A)
             lo, _ = endpoints(minA1)
@@ -472,7 +768,10 @@ def I_prime_box(lam, s_tilt, zlo=-6, zhi=6, xhi=None,
       z >= 6:  d <= sqrt(2pi)(1+gamma z) phi(z) phi(x)
       z <= -6: d <= 2 phi(z) phi(gamma z + x)
       x >= 9, |z| <= 6: same two bounds per sign of z.
-    Numerical constants are evaluated as balls below.
+    Numerical constants are evaluated as balls below.  On lambda < 0 the
+    in-box body is enclosed by real Gaussian cells, and the t>4 wedge gets a
+    symmetric closed-form absolute bound; this avoids inverse-Mills poles in
+    wide complex probe balls while preserving a two-sided derivative ball.
     """
     if xhi is None:
         xhi = XCUT
@@ -486,14 +785,16 @@ def I_prime_box(lam, s_tilt, zlo=-6, zhi=6, xhi=None,
     tol_in = arb(2) ** (-inner_tol_bits)
     tol_out = arb(2) ** (-outer_tol_bits)
 
-    def inner(z, an):
+    def inner_conditional(z, an, xmax=None):
+        if xmax is None:
+            xmax = arb(xhi)
         if z.real.rad() > 0.3 or z.imag.rad() > 0.3:
             return acb(arb(0, arb('inf')))
         gz = acb(GAMMA) * z
         Psigz = c_Psi(gz)
         if not (Psigz.real > 0):
             return acb(arb(0, arb('inf')))
-        S = c_mills(gz) * s_norm
+        S = acb(0) if arb(s_tilt) == arb(0) else c_mills(gz) * s_norm
 
         def f(x, an2):
             g = g_pref * z - lam_c * x / root
@@ -505,19 +806,124 @@ def I_prime_box(lam, s_tilt, zlo=-6, zhi=6, xhi=None,
             dg = -(gz * (1 - lam_c) + x) / (1 - lam_c * lam_c) ** arb(1.5)
             return E * dg * c_phi(gz + x)
 
-        val = acb.integral(f, acb(0), acb(xhi), abs_tol=tol_in,
+        val = acb.integral(f, acb(0), acb(xmax), abs_tol=tol_in,
                            depth_limit=300, eval_limit=300000)
-        return val * c_phi(z) / Psigz
+        return val / Psigz
 
-    res = acb(0)
-    for lo, hi in [(zlo, -3), (-3, 0), (0, 3), (3, zhi)]:
-        res += acb.integral(inner, acb(lo), acb(hi), abs_tol=tol_out,
-                            depth_limit=300, eval_limit=300000)
+    def inner_conditional_dz(z, an, xmax=None):
+        """z-derivative of I_prime's conditional moderate-x integral H_p(z)
+        = J_p(z)/Psi(gamma z).  Derived by hand and finite-difference verified
+        against the scipy instrument (max rel-diff 1.2e-9):
+          H_p' * Psi(gz) = int E(arg)*{dg*[(E-arg)*tz + gamma(Egz-w)] + dg_z}
+                              phi(w) dx,
+        with tz = g_pref - Sz, dg_z = -gamma(1-lam) b32 (constant in x)."""
+        if xmax is None:
+            xmax = arb(xhi)
+        if z.real.rad() > 0.3 or z.imag.rad() > 0.3:
+            return acb(arb(0, arb('inf')))
+        gz = acb(GAMMA) * z
+        Psigz = c_Psi(gz)
+        if not (Psigz.real > 0):
+            return acb(arb(0, arb('inf')))
+        Egz = c_mills(gz)
+        if arb(s_tilt) == arb(0):
+            S = acb(0)
+            Sz = acb(0)
+        else:
+            S = c_mills(gz) * s_norm
+            Sz = acb(GAMMA) * Egz * (Egz - gz) * s_norm
+        tz = g_pref - Sz
+        dgz = -acb(GAMMA) * (1 - lam_c) / (1 - lam_c * lam_c) ** arb(1.5)
+
+        def df(x, an2):
+            g = g_pref * z - lam_c * x / root
+            arg = g - S
+            PsiA = c_Psi(arg)
+            if not (PsiA.real > 0):
+                return acb(arb(0, arb('inf')))
+            E = c_phi(arg) / PsiA
+            w = gz + x
+            dg = -(gz * (1 - lam_c) + x) / (1 - lam_c * lam_c) ** arb(1.5)
+            bracket = (E - arg) * tz + acb(GAMMA) * (Egz - w)
+            return E * (dg * bracket + dgz) * c_phi(w)
+
+        val = acb.integral(df, acb(0), acb(xmax), abs_tol=tol_in,
+                           depth_limit=300, eval_limit=300000)
+        return val / Psigz
+
+    def inner(z, an):
+        return inner_conditional(z, an) * c_phi(z)
+
+    if arb(lam) < 0:
+        # Negative branch: enclose the z-integral by a Gaussian-weighted
+        # mean-value expansion on real z cells (second-order remainder).  The
+        # moderate x-integral is done by acb.integral at the z-midpoint
+        # (inner_conditional) and the t>trigger wedge goes to a closed-form
+        # bound.  Mirrors I_upper_box; keeps the derivative-integrand width
+        # second-order instead of the old first-order double range grid.
+        nz = 2048
+        nx = 36
+        trigger = arb(6)
+        rzlo, rzhi = arb(zlo), arb(zhi)
+        rxhi = arb(xhi)
+        dz = (rzhi - rzlo) / nz
+        real_res = arb(0)
+        hard = arb(0)
+        c_real = ((1 - arb(lam)) / (1 + arb(lam))).sqrt()
+        beta = -arb(lam) / (1 - arb(lam) * arb(lam)).sqrt()
+        s_real = arb(s_tilt) / (PSI.sqrt() * (1 - Q).sqrt())
+        plan = []
+        for j in range(nz):
+            lo = rzlo + dz * j
+            hi = rzlo + dz * (j + 1)
+            zcell = lo.union(hi)
+            gz = GAMMA * zcell
+            if arb(s_tilt) == arb(0):
+                base = GAMMA * c_real * zcell
+            else:
+                base = GAMMA * c_real * zcell - _mills_range(gz) * s_real
+            kcut = nx
+            for kk in range(nx + 1):
+                xcut = rxhi * kk / nx
+                if base + beta * xcut > trigger:
+                    kcut = kk
+                    break
+            plan.append((lo, hi, kcut))
+            if kcut < nx:
+                xcut = rxhi * kcut / nx
+                hard += _iprime_hard_tail_cell(lo, hi, xcut, rxhi, lam)
+        for lo, hi, kcut in plan:
+            if kcut == 0:
+                continue
+            xmax = rxhi * kcut / nx
+            mid = (lo + hi) / 2
+            v = inner_conditional(acb(mid), True, xmax)
+            d = inner_conditional_dz(acb(lo.union(hi)), True, xmax)
+            assert v.imag.contains(arb(0)) and d.imag.contains(arb(0))
+            mass = Psi(lo) - Psi(hi)
+            corr_signed = phi(lo) - phi(hi) - mid * mass
+            mass_lo = Psi(lo) - Psi(mid)
+            mass_hi = Psi(mid) - Psi(hi)
+            corr_abs = (mid * mass_lo - (phi(lo) - phi(mid))
+                        + (phi(mid) - phi(hi)) - mid * mass_hi)
+            dmid = arb(d.real.mid())
+            drad = arb(d.real.rad())
+            slack = drad * corr_abs
+            real_res += (v.real * mass + dmid * corr_signed
+                         + slack.union(-slack))
+        res = acb(real_res)
+    else:
+        res = acb(0)
+        for lo, hi in [(zlo, -3), (-3, 0), (0, 3), (3, zhi)]:
+            res += acb.integral(inner, acb(lo), acb(hi), abs_tol=tol_out,
+                                depth_limit=300, eval_limit=300000)
     assert res.imag.contains(arb(0))
     body = -ALPHA * res.real
 
     # outside-the-box derivative mass, generously bounded
     tail = _iprime_tail(lam, b32, arb(abs(zlo)), arb(xhi))
+    if arb(lam) < 0:
+        tail += ALPHA_UB * hard
     return body + tail.union(-tail)
 
 
@@ -555,7 +961,11 @@ def _iprime_tail(lam, b32, L=arb(6), XC=arb(9)):
     Every piece reduces to one-sided Gaussian moments; each region below is
     a closed-form bound with every substitution enlarging the integrand.
     """
-    g = GAMMA_UB
+    # c_lambda=sqrt((1-lambda)/(1+lambda)) multiplies the z term in g.
+    # It is >1 on the negative branch; use its rigorous upper endpoint in
+    # every nonnegative polynomial coefficient below.
+    cmax = _c_lambda_upper(lam)
+    g = GAMMA_UB * cmax
     L = arb(L)
     XC = arb(XC)
     beta = abs(lam) / (1 - lam * lam).sqrt()
@@ -672,30 +1082,44 @@ def QG_cell(A_lo, A_hi):
     functional carries the fixed tilt s = 0.2."""
     s = dec('0.2')
     A_ball = A_lo.union(A_hi)
-    A_mid = (A_lo + A_hi) / 2
-    lam_lo = ell_range(A_lo)
-    lam_hi = ell_range(A_hi)
+    # The default n=500 enclosure has radius about 0.04 near A=0, which does
+    # not shrink under tau subdivision and can erase the QG margin.  This is
+    # the same rigorous real Riemann bound at finer resolution.
+    ell_n = 10000
+    lam_lo = ell_range(A_lo, n=ell_n)
+    lam_hi = ell_range(A_hi, n=ell_n)
     lam_ball = lam_lo.union(lam_hi)
-    lam_mid = ell_range(A_mid)
 
     # H term: direct enclosure over the A-cell (see PG_cell).
-    H_val = frH_upper(A_ball, H_lb=_hlb())
+    # On the final tau cell A_lo=0 and 0<A_hi<1.  The certified identity
+    # H'(A)=-(1-q) log(A) ell'(A)/2 is nonnegative there, so the maximum is
+    # attained at A_hi.  Evaluating the endpoint avoids the unnecessary
+    # dependency blow-up from enclosing the removable A=0 limit in one ball.
+    ep = ell_prime(A_hi) if endpoints(A_lo)[1] == 0 and A_hi < 1 else None
+    if ep is not None and endpoints(ep)[0] >= 0:
+        H_val = frH_upper(A_hi, H_lb=_hlb())
+    else:
+        H_val = frH_upper(A_ball, H_lb=_hlb())
 
     def Qlin(l):
         c_l = ((1 - l) / (1 + l)).sqrt()
         return (s * s / 2 - s * (PSI * (1 - Q)).sqrt() * c_l
                 - PSI * (1 - Q) * (1 - 1/(1 + l)))
 
-    # Q term (lambda in [lmin, -0.125], bounded away from +-1): mean-value in
-    # lambda for the tight cells near -0.125.
-    I_mid = I_upper_box(lam_mid, s)
-    Q_mid = Qlin(lam_mid) + I_mid - _i0lb()
+    # Q term (lambda in [lmin, -0.125], bounded away from +-1): evaluate at
+    # a point center and use one derivative enclosure for the whole lambda
+    # ball.  ``ell_range`` balls are intentionally conservative; feeding one
+    # directly into nested quadrature recreates the negative-lambda slowdown.
+    lam0 = arb(lam_ball.mid())
+    I0 = I_upper_box(lam0, s)
+    Q0 = Qlin(lam0) + I0 - _i0lb()
+    Iprime = I_prime_box(lam_ball, s)
     # c'(lam) = -1/((1-lam)^{1/2} (1+lam)^{3/2})
     cp = -1 / ((1 - lam_ball).sqrt() * (1 + lam_ball) ** arb(1.5))
     Qp = (-s * (PSI * (1 - Q)).sqrt() * cp
           - PSI * (1 - Q) / (1 + lam_ball) ** 2
-          + I_prime_box(lam_ball, s))
-    Q_val = Q_mid + Qp * (lam_ball - lam_mid)
+          + Iprime)
+    Q_val = Q0 + Qp * (lam_ball - lam0)
     return H_val + Q_val
 
 
@@ -725,7 +1149,7 @@ def _i0lb():
 
 def I_second_box(lam, zlo=-7.5, zhi=7.5, xhi=14,
                  inner_tol_bits=18, outer_tol_bits=15):
-    """Enclosure of I''(lam) at tilt s = 0 for |lam| <= 0.1.
+    """Enclosure of I''(lam) at tilt s = 0 for |lam| <= 0.25.
 
     I(lam) = -alpha E_(z,x)[ log Psi(g) ],  g = gamma c_lam z - lam x r,
     r = (1-lam^2)^{-1/2}; with S = 0 the integrand's second derivative is
@@ -735,6 +1159,8 @@ def I_second_box(lam, zlo=-7.5, zhi=7.5, xhi=14,
         b52 = (1-lam^2)^{-5/2},   E' = E (E - g).
     Body: rigorous 2-D integral over [zlo, zhi] x [0, xhi]; the outside mass
     is bounded by _isecond_tail (closed-form Gaussian moments)."""
+    if not (abs(lam) < dec('0.25')):
+        return arb(0, arb('inf'))
     lam_c = acb(lam)
     c_lam = ((1 - lam_c) / (1 + lam_c)).sqrt()
     root = (1 - lam_c * lam_c).sqrt()
@@ -794,7 +1220,8 @@ def _isecond_tail(lam, L=arb(7.5), XC=arb(14)):
     regions are exactly those of _iprime_tail; every piece reduces to
     one-sided Gaussian moments.  ALPHA is applied by the caller's sign
     convention (the bound is symmetric)."""
-    g = GAMMA_UB
+    cmax = _c_lambda_upper(lam)
+    g = GAMMA_UB * cmax
     al = abs(arb(lam))
     r2 = 1 - lam * lam
     beta = al / r2.sqrt()
@@ -880,7 +1307,8 @@ def I_second_fullbound(lam):
     [1/Psi(1) + sqrt(2pi)(u+1)] phi(z) phi(x); for z <= 0 the measure is at
     most 2 phi(z) phi(t), t = gz + x, and x = t + u).  Crude but rigorous."""
     from math import comb
-    g = GAMMA_UB
+    cmax = _c_lambda_upper(lam)
+    g = GAMMA_UB * cmax
     al = abs(arb(lam))
     r2 = 1 - lam * lam
     beta = al / r2.sqrt()
@@ -1083,7 +1511,8 @@ def I_abs_bound(lam, poly):
               measure <= [1/Psi(1) + sqrt(2pi)(g z + 1)] phi(z) phi(x).
       z <= 0: 1/Psi(gz) <= 2; t = gz + x over R with x <= |t| + g|z|.
     All coefficients nonnegative, so term-by-term moment bounds apply."""
-    g = GAMMA_UB
+    cmax = _c_lambda_upper(lam)
+    g = GAMMA_UB * cmax
     deg_z = max(i for (i, j) in poly) + 1
     deg_x = max(j for (i, j) in poly)
     zm = _half_moments(deg_z + 1)

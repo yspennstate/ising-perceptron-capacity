@@ -1,83 +1,80 @@
-# The storage capacity of the Ising perceptron: verification of the outstanding numerical conditions
+# The Ising perceptron capacity: verifying the outstanding numerical conditions
 
-Krauth and Mezard (1989) predicted that the storage capacity of the Ising
-perceptron concentrates at an explicit constant alpha_* ~ 0.833078600. Ding
-and Sun (arXiv:1809.07742) proved the matching lower bound and Huang
-(arXiv:2404.18902) the matching upper bound, each conditional on a numerical
-hypothesis about a low-dimensional variational problem that had been checked
-only in floating point. This repository contains rigorous interval-arithmetic
-verifications of both hypotheses and of the parameter rectangle they share,
-together with the accompanying paper.
+The storage capacity of the Ising perceptron was conjectured by Krauth and
+Mezard (1989) to concentrate at an explicit constant alpha_* ~ 0.833. Ding and
+Sun proved the matching lower bound and Huang the matching upper bound, each
+conditional on a numerical hypothesis about a low-dimensional variational
+problem, checked by those authors only in floating point. Huang's rigorous
+interval arithmetic reached every constant in his upper bound except the main
+**Condition 1.3** -- nonpositivity, over the whole plane, of a two-variable
+rate function whose supremum is not attained.
 
-The certificates are ball-arithmetic computations in Arb (via `python-flint`);
-every decimal constant enters as an exact rational, the parameters
-(alpha, q, psi) enter as balls covering the certified rectangle, and every
-verdict is a certified ball comparison.
+This project verifies both conditions in full, and re-establishes the shared
+parameter rectangle, in interval arithmetic (Arb via `python-flint`).
 
-## Contents
+## What is verified
 
-```
-paper/          the paper (LaTeX source and PDF)
-verification/   the verification programs
-verification/results/   logs and summaries of the certified runs
-```
+- **Parameter rectangle** (Ding-Sun Prop. 1.3):
+  `verification/block1_gardner.py`, 13/13 certified.
+- **Huang Condition 1.3, bulk** (the previously-open part):
+  `verification/huang_sweep.py` and `huang_sweep2.py`. Reparametrizing the
+  functional into the moment coordinates of `(X, tanh X)` compresses the
+  plane onto the compact moment body and makes the entropy a per-cell linear
+  function by convex duality; the rate function is certified <= 0 on the
+  whole body away from a star region around its single degenerate maximizer.
+- **Huang Condition 1.3, the maximizer**: `verification/huang_region1.py`.
+  Ray-concavity certificates of an affine-tilt majorant along a fan of
+  directions; the ill-conditioned entropy Hessian is never inverted -- it is
+  bounded through `B_Lambda = E[f f^T max_Lambda sech^2(lambda . f)]` over
+  sublevel-set localizations of the dual, certified by one-dimensional
+  mean-value sweeps.
+- **Ding-Sun Condition 1.2**: the value grids (`block3a_grid.py`), the
+  corrected near-one chain (`block2_near_one.py` -- the constants printed in
+  Ding-Sun Lemma 8.2 are wrong; with the certified values the same proof
+  closes on [0.982, 1) and the grid covers the difference), and the middle
+  interval with its degenerate zero (`block3bc.py`: derivative signs plus a
+  certified second derivative).
 
-The main components:
+The certificates live in `verification/results/`. The paper's soundness-audit
+remark records the two implementation errors that independent cross-checks
+caught and fixed; all certificates postdate the fixes.
 
-- `block1_gardner.py` - the Ding-Sun parameter rectangle (their
-  Proposition 1.3), thirteen certified inequalities.
-- `huang_sweep.py`, `huang_sweep2.py` - Huang's Condition 1.3 on the bulk of
-  the compact moment body (two-stage adaptive sweep; the moment-coordinate
-  reparametrization and the per-cell convex-duality bound are described in
-  the paper).
-- `huang_region1.py` - Huang's Condition 1.3 on a star region around the
-  degenerate maximizer (ray-concavity certificates; the entropy Hessian is
-  bounded through sublevel-set localizations of the dual and is never
-  inverted).
-- `block3a_grid.py`, `block2_near_one.py`, `block3bc.py` - the Ding-Sun
-  Condition 1.2: value grids, the near-one analysis (with corrected
-  constants; see the paper), and the middle interval with its degenerate
-  zero.
-- `verify_all.py` - re-checks the whole chain against the run logs and
-  re-runs the quick blocks.
-- `core.py`, `huanggrid.py`, `huang_hessian.py`, `dsfun.py` - certified
-  special functions, quadrature, and the integral evaluators.
-- `huang_np.py` - a nonrigorous floating-point companion used only to select
-  per-cell duals, tilts and candidate boxes; no certified inequality depends
-  on it.
+## Requirements and reproduction
 
-## Reproducing
+Re-checking the certificates (Arb ball arithmetic through `python-flint`) needs:
 
-Python 3 with `python-flint` (>= 0.9), `numpy`, `scipy`.
+- **CPython 3.12**
+- **python-flint 0.9.0**, built against **FLINT 3.6.0**
+- **numpy** and **scipy** -- used by the near-one block and the nonrigorous
+  companion; any recent version, since they never enter a certified inequality
+
+The certificates pin the toolchain: a different `python-flint`/FLINT version is
+rejected outright, and the Block 3a and star-interior certificates additionally
+record the interpreter and report a runtime mismatch under a CPython other than
+3.12. The arb arithmetic does not depend on the interpreter -- it is fixed by
+the FLINT version -- so the underlying numbers are identical (the star matrix
+agrees bit for bit across interpreters).
 
 ```
 cd verification
-python verify_all.py          # re-check the chain from the included logs
-python huang_sweep.py 6 48    # Region II stage 1 (~2 minutes, parallel)
-python huang_region1.py 6     # Region I star certificates (~25 minutes)
-python huang_sweep2.py 6      # Region II stage 2 (~3 minutes)
-python block1_gardner.py
-python block2_near_one.py
-python block3a_grid.py 3      # several hours (a few slow tail cells)
-python block3bc.py iso 6      # the Ding-Sun middle interval
+python verify_all.py          # re-checks the whole chain from logs + quick blocks
+python huang_sweep.py         # Region II stage 1 (parallel; ~minutes)
+python huang_region1.py       # Region I star certificates (parallel; ~1 h)
+python huang_sweep2.py        # Region II stage 2 (parallel)
+python block3a_grid.py        # DS value grids (hours: a few slow tail cells)
+python block3bc.py            # DS middle interval
 ```
 
-Set `HUANG_GRID_N=2700` in the environment for the sweep resolutions used in
-the logs.
+`verification/huang_np.py` is a nonrigorous numerical companion used only to
+choose per-cell duals, tilts, anchors, and candidate boxes; it is not part of
+any certificate. Every certified comparison is a ball inequality; every
+decimal constant enters as an exact rational; the parameters
+(alpha, q, psi) enter as balls covering the certified rectangle.
 
-## Authorship
+## Layout
 
-Most of the work in this repository was done by Fable 5 (Anthropic), an AI
-system: the mathematical theory (the moment-coordinate reduction, the ray
-majorants and their pinned identities, the B_Lambda bound and the
-sublevel-set localization, the corrected near-one chain), essentially all
-of the code, the soundness audits, and the drafting of the paper. The
-system operated in an autonomous goal mode: the author set the objective
-of resolving the outstanding conditions, and it worked toward that
-objective over extended unattended sessions, choosing the approach,
-implementing and running the certificates, detecting and repairing its own
-errors through independent cross-checks, and iterating until the
-verifications closed. The author supervised the runs, reviewed the
-mathematics, and accepts responsibility for the results. This is part of a
-broader research project on the extent to which current AI systems can
-resolve open problems in mathematics.
+```
+verification/          interval-arithmetic verification programs
+verification/results/  certificates, logs, and replay records
+paper/                 manuscript (main.tex, main.pdf)
+```
