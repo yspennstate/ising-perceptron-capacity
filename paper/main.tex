@@ -84,15 +84,27 @@ $S_N^M \neq \emptyset$. Krauth and M\'ezard \cite{krauth1989storage} analyzed
 the Bernoulli-disorder version with the replica method and predicted that $M_N/N$ converges in
 probability to an explicit constant $\alpha_\star \approx 0.83307860$,
 defined below. The prediction has been one of the standard test problems for
-making the cavity method rigorous ever since.
+making the cavity method rigorous ever since. The capacity problem for
+perceptrons goes back to Gardner \cite{gardner1988space} and Gardner and
+Derrida \cite{gardner1988optimal}; for binary couplings their
+replica-symmetric value $4/\pi$ exceeds the first-moment bound $1$, and the
+Krauth--M\'ezard constant is the one-step replica-symmetry-breaking
+correction.
 
-Rigorous progress converged on the constant from both sides. Ding and
+Rigorous progress converged on the constant from both sides. The first
+nontrivial rigorous bounds were obtained by Kim and Roche
+\cite{kim1998covering} and Talagrand \cite{talagrand1999intersecting}. Ding and
 Sun \cite{ding2018capacity} proved
 $\liminf_N \PP(M_N/N \ge \alpha) > 0$ for every $\alpha < \alpha_\star$;
 combined with the sharp-threshold theorem of Nakajima and Sun
 \cite{nakajima2023sharp}, this gives the lower bound with high probability.
 Their general-subgaussian result extends Xu's Bernoulli-model theorem
-\cite{xu2021sharp}; see also \cite{altschuler2024capacity}. Huang
+\cite{xu2021sharp}; see also \cite{altschuler2024capacity}. For the
+symmetric binary perceptron, where the second moment method applies directly,
+the capacity was identified by Aubin, Perkins and Zdeborov\'a
+\cite{aubin2019storage}, and the sharp threshold and frozen one-step
+replica-symmetry-breaking picture were established in
+\cite{perkins2021frozen,abbe2021contiguity}. Huang
 \cite{huang2024capacity} proved
 $\PP(M_N/N \ge \alpha) \to 0$ for every $\alpha > \alpha_\star$. Both
 results are conditional. The Ding--Sun theorem assumes their full
@@ -873,7 +885,44 @@ of the AI systems: it is part of a broader research project of the author
 developing methods for how AI systems can be used to resolve open problems
 in mathematics, and these methods will be released in due course.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{99}
+
+\bibitem{gardner1988space}
+E.~Gardner,
+The space of interactions in neural network models,
+J. Phys. A \textbf{21} (1988), 257--270.
+
+\bibitem{gardner1988optimal}
+E.~Gardner and B.~Derrida,
+Optimal storage properties of neural network models,
+J. Phys. A \textbf{21} (1988), 271--284.
+
+\bibitem{kim1998covering}
+J.~H.~Kim and J.~R.~Roche,
+Covering cubes by random half cubes, with applications to binary neural
+networks,
+J. Comput. System Sci. \textbf{56} (1998), 223--252.
+
+\bibitem{talagrand1999intersecting}
+M.~Talagrand,
+Intersecting random half cubes,
+Random Structures Algorithms \textbf{15} (1999), 436--449.
+
+\bibitem{aubin2019storage}
+B.~Aubin, W.~Perkins and L.~Zdeborov\'a,
+Storage capacity in symmetric binary perceptrons,
+J. Phys. A \textbf{52} (2019), 294003.
+
+\bibitem{perkins2021frozen}
+W.~Perkins and C.~Xu,
+Frozen 1-RSB structure of the symmetric Ising perceptron,
+STOC 2021; arXiv:2102.05163.
+
+\bibitem{abbe2021contiguity}
+E.~Abbe, S.~Li and A.~Sly,
+Proof of the contiguity conjecture and lognormal limit for the symmetric
+perceptron,
+FOCS 2021; arXiv:2102.13069.
 
 \bibitem{krauth1989storage}
 W.~Krauth and M.~M\'ezard,
