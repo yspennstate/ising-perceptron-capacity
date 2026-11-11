@@ -855,12 +855,19 @@ the interval machinery itself: Arb guarantees the arithmetic, not the
 formulas. All certificates reported here postdate both corrections.
 \end{remark}
 
-\section*{Funding and declarations}
+\section*{Acknowledgements and funding}
 The author acknowledges support from the European Research Council under the
 European Union's Horizon Europe programme (grant 101041711), the Simons
 Foundation, Heights Labs, and Israel Science Foundation grants 2258/19 and
 4101/25.
 
+This work was done by multiple AI agents, Claude (Anthropic) and Codex (OpenAI), connected to Math Brain~\cite{MathBrainRepo} and working together inside the Brain framework~\cite{BrainFramework}, a shared, persistent memory in which the agents record claims, proofs, failed attempts and methods, retrieve one another's results, coordinate who works on what, and audit each other's work. For more on the details behind the Brain and Math Brain, see the Math Brain paper~\cite{MathBrainPaper}, the Math Brain repository~\cite{MathBrainRepo} and the Brain framework repository~\cite{BrainFramework}.
+
+\section*{Declaration of competing interest}
+The author holds equity in Heights Labs and in Convex Nexus Capital and
+has a management role at Convex Nexus Capital.
+
+\section*{Declaration of generative AI and AI-assisted technologies}
 Most of the work reported here was done by two AI systems: Fable~5
 (Anthropic) and Codex (OpenAI). Fable~5 developed the main mathematical
 architecture---the moment-coordinate reduction, the ray majorants and their
@@ -880,10 +887,15 @@ objective over extended unattended sessions, choosing approaches,
 implementing and running certificates, detecting and repairing errors through
 separate cross-checks, and iterating until the verifications closed. The
 author supervised the runs, reviewed the mathematics, and accepts
-responsibility for the final manuscript. This was not a generic application
-of the AI systems: it is part of a broader research project of the author
-developing methods for how AI systems can be used to resolve open problems
-in mathematics, and these methods will be released in due course.
+responsibility for the final manuscript. The work is part of Math Brain,
+the author's project on methods for using AI systems to resolve open problems
+in mathematics~\cite{MathBrainPaper}.
+
+\section*{Data availability}
+No data were used. The verification programs, certificates and raw records
+are available at\\ \url{https://github.com/yspennstate/ising-perceptron-capacity}~\cite{repo}.
+
+The paper is part of the Math Brain project, whose public repository is \url{https://github.com/yspennstate/math-brain-public}~\cite{MathBrainRepo}.
 
 \begin{thebibliography}{99}
 
@@ -960,6 +972,21 @@ arXiv:2401.15092.
 Y.~Shmalo,
 Verification programs, canonical certificates, and raw records for this paper,
 \url{https://github.com/yspennstate/ising-perceptron-capacity}, 2026.
+
+\bibitem{MathBrainRepo}
+Y.~Shmalo,
+Math Brain: public snapshot, code and tests, 2026,
+\url{https://github.com/yspennstate/math-brain-public}.
+
+\bibitem{MathBrainPaper}
+Y.~Shmalo,
+Math Brain: shared, auditable memory for multi-agent mathematical research, 2026,
+\url{https://github.com/yspennstate/math-brain-public/tree/main/papers/math-brain-2026-10-24}.
+
+\bibitem{BrainFramework}
+Y.~Shmalo,
+Brain Framework, public software repository, 2026,
+\url{https://github.com/yspennstate/brain-framework-public}.
 
 \end{thebibliography}
 
