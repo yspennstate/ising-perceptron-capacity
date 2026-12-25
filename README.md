@@ -1,5 +1,7 @@
 # The Ising perceptron capacity: a source-bound interval verification
 
+Zenodo: [doi:10.5281/zenodo.23329769](https://doi.org/10.5281/zenodo.23329769) (all versions).
+
 This repository contains the manuscript, proof programs, mathematical tests,
 canonical certificates, and raw record trees for the outstanding numerical
 hypotheses in the Ding--Sun lower bound and Huang upper bound for the Ising
